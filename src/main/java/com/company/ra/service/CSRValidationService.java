@@ -3,6 +3,7 @@ package com.company.ra.service;
 import com.company.ra.dto.ADUserAttributes;
 import com.company.ra.dto.SubjectDN;
 import com.company.ra.dto.ValidationResult;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -24,7 +25,9 @@ import java.security.MessageDigest;
 import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Service for validating PKCS#10 Certificate Signing Requests
@@ -33,6 +36,10 @@ import java.util.List;
 public class CSRValidationService {
 
     private static final Logger logger = LoggerFactory.getLogger(CSRValidationService.class);
+
+    /** Subject attributes that validateSubjectDN compares with AD. */
+    private static final Set<ASN1ObjectIdentifier> CHECKED_ATTRIBUTES =
+        Set.of(BCStyle.CN, BCStyle.EmailAddress, BCStyle.OU, BCStyle.O);
 
     @Autowired
     private PublicKeyBlacklistService publicKeyBlacklistService;
@@ -180,6 +187,35 @@ public class CSRValidationService {
                 adUserAttributes.getUsername(), errors);
         }
 
+        return result;
+    }
+
+    /**
+     * Reject names in the CSR that validateSubjectDN does not compare with AD. The CA copies the
+     * names from the CSR, so an unchecked one (for example a UPN in the subject alternative name)
+     * would let a user obtain a certificate for somebody else.
+     *
+     * @param csr PKCS#10 CSR
+     * @return ValidationResult with validation status and errors
+     */
+    public ValidationResult validateNoUncheckedNames(PKCS10CertificationRequest csr) {
+        List<String> errors = new ArrayList<>();
+
+        Set<ASN1ObjectIdentifier> seen = new HashSet<>();
+        for (RDN rdn : csr.getSubject().getRDNs()) {
+            ASN1ObjectIdentifier type = rdn.getFirst().getType();
+            if (rdn.isMultiValued() || !CHECKED_ATTRIBUTES.contains(type) || !seen.add(type)) {
+                errors.add("Subject DN may contain only CN, E, OU and O, each once");
+                break;
+            }
+        }
+        if (csr.getAttributes(PKCSObjectIdentifiers.pkcs_9_at_extensionRequest).length > 0) {
+            errors.add("Extensions, such as a subject alternative name, are not allowed in the CSR");
+        }
+
+        ValidationResult result = new ValidationResult();
+        result.setValid(errors.isEmpty());
+        result.setErrors(errors);
         return result;
     }
 

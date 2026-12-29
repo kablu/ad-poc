@@ -3,26 +3,22 @@ package com.company.ra.dto;
 import jakarta.validation.constraints.NotBlank;
 
 /**
- * Request DTO for authentication with encrypted response
+ * Request DTO for authentication with the Active Directory password
  */
 public class AuthRequest {
 
     @NotBlank(message = "Username is required")
     private String username;
 
-    @NotBlank(message = "Challenge ID is required")
-    private String challengeId;
-
-    @NotBlank(message = "Encrypted response is required")
-    private String encryptedResponse;
+    @NotBlank(message = "Password is required")
+    private String password;
 
     public AuthRequest() {
     }
 
-    public AuthRequest(String username, String challengeId, String encryptedResponse) {
+    public AuthRequest(String username, String password) {
         this.username = username;
-        this.challengeId = challengeId;
-        this.encryptedResponse = encryptedResponse;
+        this.password = password;
     }
 
     public String getUsername() {
@@ -33,27 +29,18 @@ public class AuthRequest {
         this.username = username;
     }
 
-    public String getChallengeId() {
-        return challengeId;
+    public String getPassword() {
+        return password;
     }
 
-    public void setChallengeId(String challengeId) {
-        this.challengeId = challengeId;
-    }
-
-    public String getEncryptedResponse() {
-        return encryptedResponse;
-    }
-
-    public void setEncryptedResponse(String encryptedResponse) {
-        this.encryptedResponse = encryptedResponse;
+    public void setPassword(String password) {
+        this.password = password;
     }
 
     @Override
     public String toString() {
         return "AuthRequest{" +
                 "username='" + username + '\'' +
-                ", challengeId='" + challengeId + '\'' +
                 '}';
     }
 }

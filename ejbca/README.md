@@ -54,6 +54,12 @@ Password note kar lein, phir `Ctrl+C` dabayein (EJBCA chalta rahega).
 Isse `Corp Root CA` (RSA 4096, 10 saal), uske neeche `Corp Issuing CA` (RSA 3072, 5 saal) bante hain,
 aur REST certificate API enable hoti hai.
 
+OCSP nayi CA ko turant nahi pehchanta (`unauthorized` deta hai), isliye ek baar restart karein:
+
+```bash
+docker compose restart ejbca
+```
+
 **Check:** Admin UI → **CA Functions → Certificate Authorities** mein dono CA dikhein.
 
 ## 4. Profiles banayein (Admin UI)
@@ -101,7 +107,15 @@ built-in `EMPTY` profile bhi aata hai, jisse bina approval ke certificate ban ja
 
 ## 6. Approval flow test karein
 
-Har user ke liye alag browser profile banayein aur usme sirf uski `.p12` import karein.
+Windows par `.p12` import karne ke liye PowerShell mein (Chrome aur Edge ke liye; Firefox mein Settings →
+Certificates → Import). `ra-officer` ki jagah doosra user bhi likh sakte hain:
+
+```powershell
+Import-PfxCertificate -FilePath .\credentials\ra-officer.p12 -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString (Get-Content .\credentials\ra-officer.password) -AsPlainText -Force)
+```
+
+Phir RA Web kholein: `https://localhost:9443/ejbca/ra/`. Browser poochhega ki kaunsa certificate use karna hai.
+User badalne ke liye browser poora band karke dobara kholein.
 
 CSR banayein (Git Bash mein `-subj` ki value `//CN=...` se shuru karein):
 
@@ -122,19 +136,55 @@ Revoke ke baad OCSP turant `revoked` batata hai. CRL agli baar banne par badalti
 docker exec ejbca /opt/keyfactor/bin/ejbca.sh ca createcrl "Corp Issuing CA"
 ```
 
-## Agla phase: Spring Boot RA ko jodna
+## 7. Spring Boot RA ko jodna
 
-Community edition mein ye REST calls test ki gayi hain, client certificate (mTLS) ke saath:
+Flow: **AD login → CSR → RA Officer approve → EJBCA → certificate.** Approval Spring Boot app mein hota hai,
+EJBCA sirf certificate banata hai. Iske liye Step 1 aur 3 kaafi hain, Step 4-6 zaroori nahi.
 
-| Kaam | Call |
-|---|---|
-| Certificate banana | `POST /certificate/pkcs10enroll` |
-| Revoke karna | `PUT /certificate/{issuer_dn}/{serial}/revoke?reason=SUPERSEDED` |
+```bash
+./setup-lab.sh ra-app
+```
 
-**Zaroori:** `pkcs10enroll` us certificate profile par **400 error** deta hai jisme approval laga ho.
-Isliye RA app ke liye alag certificate profile (bina approval), alag end entity profile aur alag role banayein,
-aur approval Spring Boot app mein rakhein (`ra-functional-req.md`, FR-4). Us client certificate ki key
-bahut sambhal kar rakhein, kyunki uspar EJBCA ki taraf se approval nahi hoga.
+Isse `RA-User-Auth` profiles (`profiles/` se), `RA Application` role, aur `credentials/` mein `ra-app.p12` aur
+`management-ca.pem` bante hain. **`ra-app.p12` sambhal kar rakhein:** jiske paas ye hai wo EJBCA se seedha
+certificate banwa sakta hai, bina approval ke.
+
+App ko PostgreSQL aur Active Directory (ya Samba AD) chahiye. AD mein groups `PKI-RA-Officers`, `PKI-RA-Operators`,
+`PKI-RA-Admins`, `PKI-Auditors` ke naam se hone chahiye. Repo ke main folder se, apni values ke saath:
+
+```bash
+export RA_DB_PASSWORD='...' AD_URL='ldap://localhost:389' AD_BASE_DN='DC=corp,DC=local' AD_SERVICE_USERNAME='svc-ra@corp.local' AD_SERVICE_PASSWORD='...'
+```
+
+```bash
+export JWT_SECRET="$(openssl rand -hex 32)" EJBCA_CLIENT_KEYSTORE_PASSWORD="$(cat ejbca/credentials/ra-app.password)"
+```
+
+```bash
+./mvnw spring-boot:run -Dspring-boot.run.main-class=com.company.ra.RAWebApplication
+```
+
+`JWT_SECRET` zaroor set karein. Default value git mein hai, usse koi bhi Officer ka token bana sakta hai.
+
+| Kaam | Kaun | Call (`http://localhost:8080/api/v1`) |
+|---|---|---|
+| Login | Sab | `POST /auth/login` `{"username","password"}` |
+| CSR dena | End Entity | `POST /certificates/requests` `{"csrPem","certificateType":"USER_AUTHENTICATION"}` |
+| Pending list | Officer | `GET /certificates/requests?status=PENDING` |
+| Approve | Officer | `POST /certificates/requests/{id}/approve` |
+| Reject | Officer | `POST /certificates/requests/{id}/reject` `{"reason"}` |
+| Dobara koshish (`ISSUE_FAILED`) | Officer | `POST /certificates/requests/{id}/retry` |
+| Download | Maalik | `GET /certificates/requests/{id}/certificate` |
+| Revoke | Officer | `POST /certificates/{serial}/revoke` `{"reason":"SUPERSEDED"}` |
+
+Login ke alawa har call mein `Authorization: Bearer <token>` header lagta hai.
+
+- CSR ka CN AD user ke `cn` se match karna chahiye. SAN ya doosre extensions wala CSR reject hota hai.
+- Ek AD user ka EJBCA mein ek hi user banta hai, isliye wo dobara (renewal) certificate le sakta hai.
+- Koi apni khud ki request approve ya reject nahi kar sakta.
+- Abhi sirf `USER_AUTHENTICATION` chalta hai. Baaki types ke liye EJBCA profile banakar app mein jodna hoga.
+- Officer ke bina turant certificate chahiye to `RA_AUTO_APPROVAL=true`.
+- Password aur token app tak bina encryption ke jaate hain. Localhost ke bahar HTTPS aur `ldaps://` use karein.
 
 ## Band karna
 
@@ -144,7 +194,8 @@ Data rakhkar band karein:
 docker compose down
 ```
 
-`docker compose down -v` **sab kuch mita deta hai**, CA keys bhi.
+`docker compose down -v` **sab kuch mita deta hai**, CA keys bhi. Uske baad `credentials/` folder bhi hatayein,
+warna script purane certificates ko sahi maan legi.
 
 ## Dikkat aaye to
 
@@ -152,6 +203,8 @@ docker compose down
 |---|---|
 | `copy .env.example to .env first` | Step 1 ki `cp` command chalayein |
 | `EJBCA is still starting` | 1 minute rukkar script dobara chalayein |
+| RA app: `ra-app.p12` nahi mili | Pehle `./setup-lab.sh ra-app`, app ko repo ke main folder se chalayein |
+| RA app: status `ISSUE_FAILED` | EJBCA chal raha hai ya nahi dekhein, app ka log padhein, phir `/retry` |
 | `end entity profile TLS-Server-EE not found` | Step 4 poora karein, naam check karein |
 | `Authorization Denied` | Browser band karke kholein, sahi certificate chunein |
 | Database password badalne par EJBCA na chale | Password pehli baar mein hi set hota hai; purana wapas rakhein |

@@ -3,225 +3,138 @@ package com.company.ra.service;
 import com.company.ra.entity.CertificateRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.*;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * Service for integrating with Certificate Authority (CA)
+ * Issues and revokes certificates through the EJBCA REST API.
+ *
+ * The EJBCA certificate profile used here must not have an approval profile: EJBCA rejects
+ * pkcs10enroll in that case. Approval happens in this application, before submitToCA is called.
  */
 @Service
 public class CAIntegrationService {
 
     private static final Logger logger = LoggerFactory.getLogger(CAIntegrationService.class);
 
-    @Value("${ca.api.baseUrl:https://ca.company.com/api/v1}")
-    private String caBaseUrl;
+    /** RFC 5280 reasons an RA may use, by their EJBCA names. */
+    public static final Set<String> REVOCATION_REASONS = Set.of(
+        "UNSPECIFIED", "KEY_COMPROMISE", "AFFILIATION_CHANGED", "SUPERSEDED",
+        "CESSATION_OF_OPERATION", "PRIVILEGES_WITHDRAWN");
 
-    @Value("${ca.api.username}")
-    private String caUsername;
+    private final RestTemplate restTemplate;
+    private final CertificateRequestService certificateRequestService;
+    private final String baseUrl;
+    private final String caName;
+    private final String certificateProfile;
+    private final String endEntityProfile;
 
-    @Value("${ca.api.password}")
-    private String caPassword;
-
-    @Autowired
-    private RestTemplate restTemplate;
-
-    @Autowired
-    private CertificateRequestService certificateRequestService;
+    public CAIntegrationService(RestTemplate ejbcaRestTemplate,
+                                CertificateRequestService certificateRequestService,
+                                @Value("${ejbca.base-url}") String baseUrl,
+                                @Value("${ejbca.ca-name}") String caName,
+                                @Value("${ejbca.certificate-profile}") String certificateProfile,
+                                @Value("${ejbca.end-entity-profile}") String endEntityProfile) {
+        this.restTemplate = ejbcaRestTemplate;
+        this.certificateRequestService = certificateRequestService;
+        this.baseUrl = baseUrl;
+        this.caName = caName;
+        this.certificateProfile = certificateProfile;
+        this.endEntityProfile = endEntityProfile;
+    }
 
     /**
-     * Submit CSR to CA for certificate issuance
+     * Send an APPROVED request to EJBCA. The request becomes ISSUED, or ISSUE_FAILED if EJBCA
+     * refuses it or cannot be reached; a failed request can be retried.
      *
-     * @param certRequest Certificate request
-     * @return true if submission successful
+     * @return the updated request
      */
-    public boolean submitToCA(CertificateRequest certRequest) {
+    public CertificateRequest submitToCA(CertificateRequest certRequest) {
+        String requestId = certRequest.getRequestId();
         try {
-            logger.info("Submitting certificate request to CA: {}", certRequest.getRequestId());
+            byte[] enrollmentCode = new byte[24];
+            new SecureRandom().nextBytes(enrollmentCode);
 
-            String url = caBaseUrl + "/certificates/issue";
-
-            // Prepare request payload
             Map<String, Object> payload = new HashMap<>();
-            payload.put("requestId", certRequest.getRequestId());
-            payload.put("csrPem", certRequest.getCsrPem());
-            payload.put("subjectDN", certRequest.getSubjectDN());
-            payload.put("certificateType", certRequest.getCertificateType());
+            payload.put("certificate_request", certRequest.getCsrPem());
+            payload.put("certificate_authority_name", caName);
+            payload.put("certificate_profile_name", certificateProfile);
+            payload.put("end_entity_profile_name", endEntityProfile);
+            // One EJBCA end entity per AD user: EJBCA does not let two end entities share a subject DN,
+            // so a name per request would block every renewal.
             payload.put("username", certRequest.getUsername());
+            payload.put("password", Base64.getUrlEncoder().encodeToString(enrollmentCode));
+            payload.put("include_chain", false);
 
-            // Set headers
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.setBasicAuth(caUsername, caPassword);
-
-            HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
-
-            // Call CA API
-            ResponseEntity<Map> response = restTemplate.exchange(
-                url,
-                HttpMethod.POST,
-                request,
-                Map.class
-            );
-
-            if (response.getStatusCode() == HttpStatus.OK || response.getStatusCode() == HttpStatus.CREATED) {
-                Map<String, Object> responseBody = response.getBody();
-
-                if (responseBody != null && responseBody.containsKey("certificateSerialNumber")) {
-                    String serialNumber = (String) responseBody.get("certificateSerialNumber");
-                    String certificatePem = (String) responseBody.get("certificatePem");
-
-                    // Update certificate request with issued certificate
-                    certificateRequestService.markAsIssued(
-                        certRequest.getRequestId(),
-                        serialNumber,
-                        certificatePem
-                    );
-
-                    logger.info("Certificate issued by CA: {}, serial: {}",
-                        certRequest.getRequestId(), serialNumber);
-                    return true;
-                } else {
-                    logger.warn("CA response missing certificate data: {}", responseBody);
-                    return false;
-                }
-            } else {
-                logger.error("CA returned error status: {}", response.getStatusCode());
-                return false;
+            Map<?, ?> body = restTemplate.postForObject(
+                URI.create(baseUrl + "/certificate/pkcs10enroll"), payload, Map.class);
+            if (body == null || !(body.get("certificate") instanceof String encoded)) {
+                throw new IllegalStateException("EJBCA response has no certificate");
             }
 
+            byte[] der = Base64.getDecoder().decode(encoded);
+            X509Certificate certificate = parse(der);
+            String serial = certificate.getSerialNumber().toString(16).toUpperCase();
+            logger.info("EJBCA issued certificate {} for request {}", serial, requestId);
+            return certificateRequestService.markAsIssued(requestId, serial, toPem(der));
+
+        } catch (RestClientResponseException e) {
+            logger.error("EJBCA refused request {}: {} {}", requestId, e.getStatusCode(), e.getResponseBodyAsString());
         } catch (Exception e) {
-            logger.error("Failed to submit certificate request to CA: {}",
-                certRequest.getRequestId(), e);
-            return false;
+            logger.error("Could not issue a certificate for request {}", requestId, e);
         }
+        return certificateRequestService.markAsIssueFailed(requestId);
     }
 
     /**
-     * Retrieve issued certificate from CA
+     * Revoke an issued certificate in EJBCA.
      *
-     * @param requestId Certificate request ID
-     * @return Certificate in PEM format or null
+     * @param certRequest request holding the issued certificate
+     * @param reason one of {@link #REVOCATION_REASONS}
+     * @return true if EJBCA revoked the certificate
      */
-    public String retrieveCertificate(String requestId) {
+    public boolean revokeCertificate(CertificateRequest certRequest, String reason) {
+        String serial = certRequest.getCertificateSerialNumber();
         try {
-            logger.info("Retrieving certificate from CA: {}", requestId);
-
-            String url = caBaseUrl + "/certificates/" + requestId;
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setBasicAuth(caUsername, caPassword);
-
-            HttpEntity<Void> request = new HttpEntity<>(headers);
-
-            ResponseEntity<Map> response = restTemplate.exchange(
-                url,
-                HttpMethod.GET,
-                request,
-                Map.class
-            );
-
-            if (response.getStatusCode() == HttpStatus.OK) {
-                Map<String, Object> responseBody = response.getBody();
-                if (responseBody != null && responseBody.containsKey("certificatePem")) {
-                    return (String) responseBody.get("certificatePem");
-                }
-            }
-
-            logger.warn("Failed to retrieve certificate from CA: {}", requestId);
-            return null;
-
+            String issuer = parse(certRequest.getCertificatePem().getBytes(StandardCharsets.US_ASCII))
+                .getIssuerX500Principal().getName();
+            URI uri = UriComponentsBuilder.fromUriString(baseUrl)
+                .pathSegment("certificate", issuer, serial, "revoke")
+                .queryParam("reason", reason)
+                .encode().build().toUri();
+            restTemplate.put(uri, null);
+            logger.info("EJBCA revoked certificate {}, reason {}", serial, reason);
+            return true;
+        } catch (RestClientResponseException e) {
+            logger.error("EJBCA refused to revoke {}: {} {}", serial, e.getStatusCode(), e.getResponseBodyAsString());
         } catch (Exception e) {
-            logger.error("Error retrieving certificate from CA: {}", requestId, e);
-            return null;
+            logger.error("Could not revoke certificate {}", serial, e);
         }
+        return false;
     }
 
-    /**
-     * Revoke certificate at CA
-     *
-     * @param serialNumber Certificate serial number
-     * @param reason Revocation reason
-     * @param revokedBy Username who initiated revocation
-     * @return true if revocation successful
-     */
-    public boolean revokeCertificate(String serialNumber, String reason, String revokedBy) {
-        try {
-            logger.info("Revoking certificate at CA: {}, reason: {}", serialNumber, reason);
-
-            String url = caBaseUrl + "/certificates/" + serialNumber + "/revoke";
-
-            Map<String, Object> payload = new HashMap<>();
-            payload.put("reason", reason);
-            payload.put("revokedBy", revokedBy);
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.setBasicAuth(caUsername, caPassword);
-
-            HttpEntity<Map<String, Object>> request = new HttpEntity<>(payload, headers);
-
-            ResponseEntity<Map> response = restTemplate.exchange(
-                url,
-                HttpMethod.POST,
-                request,
-                Map.class
-            );
-
-            if (response.getStatusCode() == HttpStatus.OK) {
-                logger.info("Certificate revoked successfully at CA: {}", serialNumber);
-                return true;
-            } else {
-                logger.error("CA returned error status for revocation: {}", response.getStatusCode());
-                return false;
-            }
-
-        } catch (Exception e) {
-            logger.error("Failed to revoke certificate at CA: {}", serialNumber, e);
-            return false;
-        }
+    private static X509Certificate parse(byte[] encoded) throws Exception {
+        return (X509Certificate) CertificateFactory.getInstance("X.509")
+            .generateCertificate(new ByteArrayInputStream(encoded));
     }
 
-    /**
-     * Check certificate status at CA
-     *
-     * @param serialNumber Certificate serial number
-     * @return Status string (VALID, REVOKED, EXPIRED, etc.) or null
-     */
-    public String checkCertificateStatus(String serialNumber) {
-        try {
-            String url = caBaseUrl + "/certificates/" + serialNumber + "/status";
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setBasicAuth(caUsername, caPassword);
-
-            HttpEntity<Void> request = new HttpEntity<>(headers);
-
-            ResponseEntity<Map> response = restTemplate.exchange(
-                url,
-                HttpMethod.GET,
-                request,
-                Map.class
-            );
-
-            if (response.getStatusCode() == HttpStatus.OK) {
-                Map<String, Object> responseBody = response.getBody();
-                if (responseBody != null && responseBody.containsKey("status")) {
-                    return (String) responseBody.get("status");
-                }
-            }
-
-            return null;
-
-        } catch (Exception e) {
-            logger.error("Error checking certificate status at CA: {}", serialNumber, e);
-            return null;
-        }
+    private static String toPem(byte[] der) {
+        return "-----BEGIN CERTIFICATE-----\n"
+            + Base64.getMimeEncoder(64, new byte[]{'\n'}).encodeToString(der)
+            + "\n-----END CERTIFICATE-----\n";
     }
 }

@@ -3,6 +3,8 @@ package com.company.ra.repository;
 import com.company.ra.entity.CertificateRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -63,6 +65,16 @@ public interface CertificateRequestRepository extends JpaRepository<CertificateR
      * @return List of CertificateRequests
      */
     List<CertificateRequest> findByUsernameAndStatus(String username, String status);
+
+    /**
+     * Change the status only if it still has the expected value, so that of two concurrent
+     * decisions on a request only one succeeds.
+     *
+     * @return 1 if the status was changed, 0 if not
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update CertificateRequest r set r.status = :newStatus where r.requestId = :requestId and r.status = :expected")
+    int changeStatus(String requestId, String expected, String newStatus);
 
     /**
      * Check if public key hash exists

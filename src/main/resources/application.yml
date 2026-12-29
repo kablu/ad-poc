@@ -11,9 +11,9 @@ spring:
 
   # Database Configuration
   datasource:
-    url: jdbc:postgresql://localhost:5432/ra_db
-    username: ra_user
-    password: change_this_password
+    url: ${RA_DB_URL:jdbc:postgresql://localhost:5432/ra_db}
+    username: ${RA_DB_USERNAME:ra_user}
+    password: ${RA_DB_PASSWORD:change_this_password}
     driver-class-name: org.postgresql.Driver
     hikari:
       maximum-pool-size: 10
@@ -52,32 +52,39 @@ logging:
 
 # Active Directory Configuration
 ad:
-  url: ldap://ad.company.com:389
-  baseDn: DC=company,DC=com
-  userSearchBase: OU=Users,DC=company,DC=com
+  url: ${AD_URL:ldap://ad.company.com:389}
+  baseDn: ${AD_BASE_DN:DC=company,DC=com}
   serviceAccount:
-    username: CN=RA Service Account,OU=Service Accounts,DC=company,DC=com
-    password: change_this_password
+    username: ${AD_SERVICE_USERNAME:CN=RA Service Account,OU=Service Accounts,DC=company,DC=com}
+    password: ${AD_SERVICE_PASSWORD:change_this_password}
 
 # Spring LDAP Configuration
 spring.ldap:
-  urls: ldap://ad.company.com:389
-  base: DC=company,DC=com
-  username: CN=RA Service Account,OU=Service Accounts,DC=company,DC=com
-  password: change_this_password
+  urls: ${AD_URL:ldap://ad.company.com:389}
+  base: ${AD_BASE_DN:DC=company,DC=com}
+  username: ${AD_SERVICE_USERNAME:CN=RA Service Account,OU=Service Accounts,DC=company,DC=com}
+  password: ${AD_SERVICE_PASSWORD:change_this_password}
 
 # JWT Configuration
 jwt:
-  secret: change-this-secret-key-in-production-must-be-at-least-256-bits-long
+  secret: ${JWT_SECRET:change-this-secret-key-in-production-must-be-at-least-256-bits-long}
   expiration: 86400  # 24 hours in seconds
   issuer: RA-Service
 
-# Certificate Authority Configuration
-ca:
-  api:
-    baseUrl: https://ca.company.com/api/v1
-    username: ra_client
-    password: change_this_password
+# EJBCA (setup: ejbca/README.md)
+ejbca:
+  base-url: ${EJBCA_BASE_URL:https://localhost:9443/ejbca/ejbca-rest-api/v1}
+  ca-name: Corp Issuing CA
+  certificate-profile: RA-User-Auth
+  end-entity-profile: RA-User-Auth-EE
+  client-keystore: ${EJBCA_CLIENT_KEYSTORE:file:ejbca/credentials/ra-app.p12}
+  client-keystore-password: ${EJBCA_CLIENT_KEYSTORE_PASSWORD:}
+  trusted-ca: ${EJBCA_TRUSTED_CA:file:ejbca/credentials/management-ca.pem}
+
+# false: an RA Officer approves every request
+ra:
+  auto-approval:
+    enabled: ${RA_AUTO_APPROVAL:false}
 
 # Management Endpoints (Actuator)
 management:

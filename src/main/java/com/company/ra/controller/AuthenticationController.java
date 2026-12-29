@@ -56,7 +56,10 @@ public class AuthenticationController {
     private JWTTokenService jwtTokenService;
 
     /**
-     * Step 1: Request authentication challenge
+     * Request authentication challenge.
+     *
+     * Not used by /login: AD cannot verify a response encrypted with a password-derived key,
+     * because it never reveals the password or a key derived this way.
      *
      * @param request Challenge request containing username
      * @return Challenge response with challenge, salt, and challenge ID
@@ -111,9 +114,9 @@ public class AuthenticationController {
     }
 
     /**
-     * Step 3: Verify encrypted response and authenticate against AD
+     * Authenticate against AD. The password is sent to this endpoint, so serve it over HTTPS only.
      *
-     * @param request Authentication request with encrypted response
+     * @param request Username and password
      * @return JWT token if authentication successful
      */
     @PostMapping("/login")
@@ -121,50 +124,17 @@ public class AuthenticationController {
         try {
             logger.info("Authentication attempt for username: {}", request.getUsername());
 
-            // Validate request
-            if (request.getUsername() == null || request.getChallengeId() == null
-                || request.getEncryptedResponse() == null) {
-                logger.warn("Invalid authentication request - missing required fields");
+            if (request.getUsername() == null || request.getPassword() == null) {
                 return ResponseEntity.badRequest()
-                    .body(AuthTokenResponse.error("Missing required fields"));
+                    .body(AuthTokenResponse.error("Username and password are required"));
             }
 
-            // Retrieve stored challenge
-            ChallengeStore.StoredChallenge storedChallenge =
-                challengeStore.retrieve(request.getChallengeId());
-
-            if (storedChallenge == null) {
-                logger.warn("Invalid or expired challenge ID: {}", request.getChallengeId());
-                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(AuthTokenResponse.error("Invalid or expired challenge"));
-            }
-
-            // Verify username matches
-            if (!storedChallenge.getUsername().equals(request.getUsername())) {
-                logger.warn("Username mismatch for challenge ID: {}", request.getChallengeId());
-                challengeStore.invalidate(request.getChallengeId());
-                return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
-                    .body(AuthTokenResponse.error("Invalid credentials"));
-            }
-
-            // Step 4: Authenticate against Active Directory
-            boolean adAuthenticated = activeDirectoryService.authenticate(
-                request.getUsername(),
-                request.getEncryptedResponse(),
-                storedChallenge.getChallenge(),
-                storedChallenge.getSalt()
-            );
-
-            if (!adAuthenticated) {
+            if (!activeDirectoryService.authenticate(request.getUsername(), request.getPassword())) {
                 logger.warn("Active Directory authentication failed for username: {}",
                     request.getUsername());
-                challengeStore.invalidate(request.getChallengeId());
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                     .body(AuthTokenResponse.error("Invalid credentials"));
             }
-
-            // Invalidate challenge after successful use
-            challengeStore.invalidate(request.getChallengeId());
 
             // Retrieve user details from AD
             var userDetails = activeDirectoryService.getUserDetails(request.getUsername());

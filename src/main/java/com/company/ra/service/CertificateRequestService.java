@@ -7,6 +7,7 @@ import com.company.ra.repository.CertificateRequestRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -30,6 +31,9 @@ public class CertificateRequestService {
 
     @Autowired
     private CSRValidationService csrValidationService;
+
+    @Value("${ra.auto-approval.enabled:false}")
+    private boolean autoApprovalEnabled;
 
     /**
      * Create a new certificate request
@@ -106,17 +110,7 @@ public class CertificateRequestService {
      */
     @Transactional
     public CertificateRequest approveRequest(String requestId, String approvedBy) {
-        CertificateRequest certRequest = getRequest(requestId);
-
-        if (certRequest == null) {
-            throw new IllegalArgumentException("Certificate request not found: " + requestId);
-        }
-
-        if (!"PENDING".equals(certRequest.getStatus())) {
-            throw new IllegalStateException("Certificate request is not in PENDING state: " + requestId);
-        }
-
-        certRequest.setStatus("APPROVED");
+        CertificateRequest certRequest = moveStatus(requestId, "PENDING", "APPROVED");
         certRequest.setApprovedAt(Instant.now());
         certRequest.setApprovedBy(approvedBy);
 
@@ -136,23 +130,39 @@ public class CertificateRequestService {
      */
     @Transactional
     public CertificateRequest rejectRequest(String requestId, String rejectedBy, String reason) {
-        CertificateRequest certRequest = getRequest(requestId);
-
-        if (certRequest == null) {
-            throw new IllegalArgumentException("Certificate request not found: " + requestId);
-        }
-
-        if (!"PENDING".equals(certRequest.getStatus())) {
-            throw new IllegalStateException("Certificate request is not in PENDING state: " + requestId);
-        }
-
-        certRequest.setStatus("REJECTED");
+        CertificateRequest certRequest = moveStatus(requestId, "PENDING", "REJECTED");
         certRequest.setRejectionReason(reason);
 
         CertificateRequest saved = certificateRequestRepository.save(certRequest);
         logger.info("Certificate request rejected: {} by {}, reason: {}", requestId, rejectedBy, reason);
 
         return saved;
+    }
+
+    /**
+     * Record that the CA did not issue the certificate; the request can be retried
+     */
+    @Transactional
+    public CertificateRequest markAsIssueFailed(String requestId) {
+        return moveStatus(requestId, "APPROVED", "ISSUE_FAILED");
+    }
+
+    /**
+     * Put a failed request back to APPROVED so that it can be sent to the CA again
+     */
+    @Transactional
+    public CertificateRequest prepareRetry(String requestId) {
+        return moveStatus(requestId, "ISSUE_FAILED", "APPROVED");
+    }
+
+    private CertificateRequest moveStatus(String requestId, String expected, String newStatus) {
+        if (getRequest(requestId) == null) {
+            throw new IllegalArgumentException("Certificate request not found: " + requestId);
+        }
+        if (certificateRequestRepository.changeStatus(requestId, expected, newStatus) != 1) {
+            throw new IllegalStateException("Certificate request is not in " + expected + " state: " + requestId);
+        }
+        return getRequest(requestId);
     }
 
     /**
@@ -216,12 +226,14 @@ public class CertificateRequestService {
      */
     public boolean isAuthorizedForCertificateType(String username, String certificateType) {
         // TODO: Implement authorization logic based on user roles and certificate type policies
-        // For now, allow all authenticated users to request user certificates
+        // For now, allow all authenticated users to request user authentication certificates
         switch (certificateType.toUpperCase()) {
             case "USER_AUTHENTICATION":
+                return true;
             case "EMAIL_SIGNING":
             case "DOCUMENT_SIGNING":
-                return true;
+                // No EJBCA profile is configured for these types yet
+                return false;
             case "CODE_SIGNING":
             case "SERVER_AUTHENTICATION":
                 // Require special permissions
@@ -244,6 +256,10 @@ public class CertificateRequestService {
         // 2. Certificate type allows auto-approval
         // 3. User belongs to appropriate AD groups
         // 4. No previous failed authentication attempts
+
+        if (!autoApprovalEnabled) {
+            return false;
+        }
 
         String certificateType = certRequest.getCertificateType();
 

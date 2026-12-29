@@ -17,6 +17,8 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.Base64;
 import java.util.List;
+import java.util.TreeSet;
+import java.util.function.Supplier;
 
 /**
  * REST Controller for certificate request operations
@@ -115,6 +117,14 @@ public class CertificateRequestController {
                         "Subject DN validation failed: " + String.join(", ", dnValidation.getErrors())));
             }
 
+            var nameValidation = csrValidationService.validateNoUncheckedNames(pkcs10CSR);
+            if (!nameValidation.isValid()) {
+                auditLogService.logFailedCSRSubmission(username,
+                    "Names not allowed: " + String.join(", ", nameValidation.getErrors()));
+                return ResponseEntity.badRequest()
+                    .body(CertificateRequestResponse.error(String.join(", ", nameValidation.getErrors())));
+            }
+
             // Step 7: Validate key algorithm and size
             var keyValidation = csrValidationService.validateKeyParameters(pkcs10CSR, request.getCertificateType());
             if (!keyValidation.isValid()) {
@@ -171,7 +181,7 @@ public class CertificateRequestController {
                     certRequest.getRequestId(), "SYSTEM_AUTO_APPROVAL");
 
                 // Submit to CA
-                caIntegrationService.submitToCA(certRequest);
+                certRequest = caIntegrationService.submitToCA(certRequest);
 
                 auditLogService.logRequestApproval(certRequest.getRequestId(),
                     "SYSTEM_AUTO_APPROVAL", "Auto-approved");
@@ -202,6 +212,90 @@ public class CertificateRequestController {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(CertificateRequestResponse.error("Failed to process CSR"));
         }
+    }
+
+    /**
+     * Approve a pending request and issue the certificate. Nobody may approve their own request.
+     * The returned status is ISSUED, or ISSUE_FAILED if the CA did not issue the certificate.
+     */
+    @PostMapping("/requests/{requestId}/approve")
+    @PreAuthorize("hasAnyRole('RA_OFFICER', 'RA_ADMIN')")
+    public ResponseEntity<CertificateRequestResponse> approveRequest(
+            @PathVariable String requestId,
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        String username = userDetails.getUsername();
+        return decide(requestId, username, () -> {
+            CertificateRequest approved = certificateRequestService.approveRequest(requestId, username);
+            auditLogService.logRequestApproval(requestId, username, "Approved");
+            return caIntegrationService.submitToCA(approved);
+        });
+    }
+
+    /**
+     * Reject a pending request
+     */
+    @PostMapping("/requests/{requestId}/reject")
+    @PreAuthorize("hasAnyRole('RA_OFFICER', 'RA_ADMIN')")
+    public ResponseEntity<CertificateRequestResponse> rejectRequest(
+            @PathVariable String requestId,
+            @RequestBody RejectionRequest request,
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        if (request.reason() == null || request.reason().isBlank() || request.reason().length() > 500) {
+            return ResponseEntity.badRequest()
+                .body(CertificateRequestResponse.error("A reason of up to 500 characters is required"));
+        }
+        String username = userDetails.getUsername();
+        return decide(requestId, username, () -> {
+            CertificateRequest rejected =
+                certificateRequestService.rejectRequest(requestId, username, request.reason());
+            auditLogService.logRequestRejection(requestId, username, request.reason());
+            return rejected;
+        });
+    }
+
+    /**
+     * Send an approved request to the CA again after a failure (status ISSUE_FAILED)
+     */
+    @PostMapping("/requests/{requestId}/retry")
+    @PreAuthorize("hasAnyRole('RA_OFFICER', 'RA_ADMIN')")
+    public ResponseEntity<CertificateRequestResponse> retryRequest(
+            @PathVariable String requestId,
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        return decide(requestId, userDetails.getUsername(), () ->
+            caIntegrationService.submitToCA(certificateRequestService.prepareRetry(requestId)));
+    }
+
+    private ResponseEntity<CertificateRequestResponse> decide(
+            String requestId, String username, Supplier<CertificateRequest> decision) {
+
+        CertificateRequest certRequest = certificateRequestService.getRequest(requestId);
+        if (certRequest == null) {
+            return ResponseEntity.notFound().build();
+        }
+        if (certRequest.getUsername().equalsIgnoreCase(username)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                .body(CertificateRequestResponse.error("You cannot decide on your own request"));
+        }
+        try {
+            certRequest = decision.get();
+        } catch (IllegalStateException e) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                .body(CertificateRequestResponse.error(e.getMessage()));
+        }
+
+        boolean failed = "ISSUE_FAILED".equals(certRequest.getStatus());
+        CertificateRequestResponse response = failed
+            ? CertificateRequestResponse.error("The CA did not issue the certificate, see the server log and retry")
+            : new CertificateRequestResponse();
+        response.setSuccess(!failed);
+        response.setRequestId(requestId);
+        response.setStatus(certRequest.getStatus());
+        response.setSubjectDN(certRequest.getSubjectDN());
+        response.setSubmittedAt(certRequest.getSubmittedAt());
+        return ResponseEntity.status(failed ? HttpStatus.BAD_GATEWAY : HttpStatus.OK).body(response);
     }
 
     /**
@@ -295,19 +389,10 @@ public class CertificateRequestController {
                     .body(CertificateDownloadResponse.error("Certificate not yet issued"));
             }
 
-            // Retrieve certificate from CA
-            String certificatePem = caIntegrationService.retrieveCertificate(requestId);
-
-            if (certificatePem == null) {
-                logger.error("Failed to retrieve certificate from CA for requestId: {}", requestId);
-                return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .body(CertificateDownloadResponse.error("Failed to retrieve certificate"));
-            }
-
             CertificateDownloadResponse response = new CertificateDownloadResponse();
             response.setSuccess(true);
             response.setRequestId(requestId);
-            response.setCertificatePem(certificatePem);
+            response.setCertificatePem(certRequest.getCertificatePem());
             response.setSerialNumber(certRequest.getCertificateSerialNumber());
 
             auditLogService.logCertificateDownload(username, requestId);
@@ -352,12 +437,14 @@ public class CertificateRequestController {
                     .body(RevocationResponse.error("Certificate is not in issued state"));
             }
 
+            if (request.getReason() == null
+                || !CAIntegrationService.REVOCATION_REASONS.contains(request.getReason())) {
+                return ResponseEntity.badRequest().body(RevocationResponse.error(
+                    "Reason must be one of " + new TreeSet<>(CAIntegrationService.REVOCATION_REASONS)));
+            }
+
             // Submit revocation request to CA
-            boolean revoked = caIntegrationService.revokeCertificate(
-                certRequest.getCertificateSerialNumber(),
-                request.getReason(),
-                username
-            );
+            boolean revoked = caIntegrationService.revokeCertificate(certRequest, request.getReason());
 
             if (revoked) {
                 certificateRequestService.markAsRevoked(certRequest.getRequestId(), request.getReason());

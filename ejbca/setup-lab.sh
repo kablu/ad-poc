@@ -2,6 +2,7 @@
 # Sets up the running EJBCA container for the lab.
 #   ./setup-lab.sh cas     Root CA, Issuing CA, REST certificate API
 #   ./setup-lab.sh roles   RA roles and users (after the profiles in README.md exist)
+#   ./setup-lab.sh ra-app  Profiles, role and client certificate for the Spring Boot RA
 # Safe to run again: anything that already exists is skipped. Takes 1-2 minutes.
 set -euo pipefail
 
@@ -10,7 +11,8 @@ MGMT_CA=ManagementCA
 ROOT_CA="Corp Root CA"
 ISSUING_CA="Corp Issuing CA"
 EE_PROFILE="TLS-Server-EE"
-OUT="$(cd "$(dirname "$0")" && pwd)/credentials"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+OUT="$HERE/credentials"
 
 # The EJBCA CLI can report an error in its output, so callers check the result.
 ejbca() { docker exec "$CONTAINER" /opt/keyfactor/bin/ejbca.sh "$@" 2>&1 | grep -v 'cesecore.audit' || true; }
@@ -96,11 +98,37 @@ setup_roles() {
   echo "Certificates and passwords are in $OUT"
 }
 
+setup_ra_app() {
+  ca_exists "$ISSUING_CA" || die "run './setup-lab.sh cas' first"
+  local ee="/endentityprofilesrules/RA-User-Auth-EE" dir log
+  if ! ejbca roles changerule --help | grep "$ee/" >/dev/null; then
+    dir=$(docker exec "$CONTAINER" mktemp -d)
+    docker cp -q "$HERE/profiles/." "$CONTAINER:$dir"
+    log=$(ejbca ca importprofiles -d "$dir")
+    ejbca roles changerule --help | grep "$ee/" >/dev/null || die "could not import the profiles: $log"
+    echo "Profiles imported: RA-User-Auth, RA-User-Auth-EE"
+  fi
+
+  # This role issues without an EJBCA approval, because the RA application does the approval.
+  create_role "RA Application" ra-app /administrator/ "/ca/$ISSUING_CA/" \
+    /ca_functionality/create_certificate/ /ca_functionality/view_certificate/ \
+    /ra_functionality/create_end_entity/ /ra_functionality/edit_end_entity/ \
+    /ra_functionality/view_end_entity/ /ra_functionality/revoke_end_entity/ \
+    "$ee/create_end_entity/" "$ee/edit_end_entity/" "$ee/view_end_entity/" "$ee/revoke_end_entity/"
+
+  mkdir -p "$OUT"; chmod 700 "$OUT"
+  create_user ra-app
+  ejbca ca getcacert --caname "$MGMT_CA" -f /tmp/management-ca.pem >/dev/null
+  docker cp -q "$CONTAINER:/tmp/management-ca.pem" "$OUT/management-ca.pem" || die "could not read the $MGMT_CA certificate"
+  echo "RA application certificate and password are in $OUT"
+}
+
 [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] || die "container '$CONTAINER' is not running"
 ca_exists "$MGMT_CA" || die "EJBCA is still starting, try again in a minute"
 
 case "${1:-}" in
   cas) setup_cas ;;
   roles) setup_roles ;;
-  *) echo "Usage: $0 cas|roles" >&2; exit 2 ;;
+  ra-app) setup_ra_app ;;
+  *) echo "Usage: $0 cas|roles|ra-app" >&2; exit 2 ;;
 esac

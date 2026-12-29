@@ -1,5 +1,6 @@
 package com.company.ra.security;
 
+import jakarta.servlet.DispatcherType;
 import java.util.Arrays;
 import java.util.List;
 
@@ -52,6 +53,9 @@ public class SecurityConfig {
 
             // Set permissions on endpoints
             .authorizeHttpRequests(auth -> auth
+                // The error page of an already checked request; blocking it would turn a 403 into a 401
+                .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+
                 // Public endpoints - authentication
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/challenge").permitAll()
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()

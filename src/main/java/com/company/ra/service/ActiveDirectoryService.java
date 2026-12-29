@@ -6,14 +6,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import javax.crypto.Cipher;
-import javax.crypto.SecretKey;
-import javax.crypto.SecretKeyFactory;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.PBEKeySpec;
-import javax.crypto.spec.SecretKeySpec;
+import javax.naming.AuthenticationException;
 import javax.naming.Context;
 import javax.naming.NamingEnumeration;
+import javax.naming.NamingException;
 import javax.naming.directory.*;
 import java.util.*;
 
@@ -24,11 +20,6 @@ import java.util.*;
 public class ActiveDirectoryService {
 
     private static final Logger logger = LoggerFactory.getLogger(ActiveDirectoryService.class);
-
-    private static final int GCM_IV_LENGTH = 12;
-    private static final int GCM_TAG_LENGTH = 128;
-    private static final int PBKDF2_ITERATIONS = 10000;
-    private static final int KEY_LENGTH = 256;
 
     @Value("${ad.url:ldap://localhost:389}")
     private String adUrl;
@@ -43,46 +34,43 @@ public class ActiveDirectoryService {
     private String servicePassword;
 
     /**
-     * Authenticate user against Active Directory using challenge-response
+     * Authenticate a user by binding to Active Directory with the user's own password.
      *
-     * Simplified approach:
-     * 1. Client encrypts response using password-derived key
-     * 2. RA checks if username exists in Active Directory
-     * 3. If user exists and is active, authentication is successful
-     *
-     * @param username Username (userPrincipalName)
-     * @param encryptedResponse Base64-encoded encrypted response (not validated in this simplified approach)
-     * @param challenge Original challenge bytes (not validated in this simplified approach)
-     * @param salt Salt used for PBKDF2 (not used in this simplified approach)
-     * @return true if authentication successful
+     * @param username userPrincipalName or sAMAccountName
+     * @param password the user's password
+     * @return true if the password is correct and the account is enabled
      */
-    public boolean authenticate(String username, String encryptedResponse,
-                               byte[] challenge, byte[] salt) {
-        try {
-            logger.debug("Authenticating user against AD: {}", username);
-
-            // Check if username exists in Active Directory
-            String userDn = getUserDN(username);
-            if (userDn == null) {
-                logger.warn("User not found in AD: {}", username);
-                return false;
-            }
-
-            // Verify user exists and is active (not locked/disabled)
-            ADUserAttributes userAttrs = getUserDetailsInternal(userDn);
-            if (userAttrs == null) {
-                logger.warn("Failed to retrieve user details from AD: {}", username);
-                return false;
-            }
-
-            // If we reach here, user exists in AD and is active
-            logger.info("User authenticated successfully against AD: {}", username);
-            return true;
-
-        } catch (Exception e) {
-            logger.error("Error during AD authentication for user: {}", username, e);
+    public boolean authenticate(String username, String password) {
+        // LDAP treats a bind with an empty password as anonymous and lets it succeed.
+        if (username == null || username.isBlank() || password == null || password.isEmpty()) {
             return false;
         }
+
+        String userDn = getUserDN(username);
+        if (userDn == null) {
+            logger.warn("User not found in AD: {}", username);
+            return false;
+        }
+
+        DirContext context = null;
+        try {
+            Hashtable<String, String> env = new Hashtable<>();
+            env.put(Context.INITIAL_CONTEXT_FACTORY, "com.sun.jndi.ldap.LdapCtxFactory");
+            env.put(Context.PROVIDER_URL, adUrl);
+            env.put(Context.SECURITY_AUTHENTICATION, "simple");
+            env.put(Context.SECURITY_PRINCIPAL, userDn);
+            env.put(Context.SECURITY_CREDENTIALS, password);
+            context = new InitialDirContext(env);
+        } catch (AuthenticationException e) {
+            logger.warn("AD rejected the credentials of user: {}", username);
+            return false;
+        } catch (NamingException e) {
+            logger.error("Error during AD authentication for user: {}", username, e);
+            return false;
+        } finally {
+            closeContext(context);
+        }
+        return getUserDetailsInternal(userDn) != null;
     }
 
     /**
@@ -311,10 +299,9 @@ public class ActiveDirectoryService {
             }
         }
 
-        // All authenticated users are end entities
-        if (!roles.isEmpty() || !adGroups.isEmpty()) {
-            roles.add("END_ENTITY");
-        }
+        // All authenticated users are end entities. AD does not list the primary group
+        // (Domain Users) in memberOf, so a user without groups is normal.
+        roles.add("END_ENTITY");
 
         return roles;
     }
