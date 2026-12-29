@@ -4,12 +4,14 @@ import com.company.ra.dto.*;
 import com.company.ra.entity.CertificateRequest;
 import com.company.ra.entity.User;
 import com.company.ra.service.*;
+import jakarta.validation.Valid;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.userdetails.UserDetails;
@@ -168,19 +170,14 @@ public class CertificateRequestController {
             if (autoApprove) {
                 // Auto-approve and forward to CA
                 certRequest = certificateRequestService.approveRequest(
-                    certRequest.getRequestId(), "SYSTEM_AUTO_APPROVAL");
-
-                // Submit to CA
-                if (caIntegrationService.submitToCA(certRequest)) {
-                    // Reload so that the response shows ISSUED
-                    certRequest = certificateRequestService.getRequest(certRequest.getRequestId());
-                }
+                    certRequest.getRequestId(), "SYSTEM_AUTO_APPROVAL", null);
 
                 auditLogService.logRequestApproval(certRequest.getRequestId(),
                     "SYSTEM_AUTO_APPROVAL", "Auto-approved");
 
-                logger.info("Certificate request {} auto-approved and submitted to CA",
-                    certRequest.getRequestId());
+                certRequest = issue(certRequest, "SYSTEM_AUTO_APPROVAL");
+                // If the CA failed, the request now waits for an officer
+                autoApprove = "ISSUED".equals(certRequest.getStatus());
             } else {
                 logger.info("Certificate request {} pending manual approval",
                     certRequest.getRequestId());
@@ -204,6 +201,76 @@ public class CertificateRequestController {
                 "Internal error: " + e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(CertificateRequestResponse.error("Failed to process CSR"));
+        }
+    }
+
+    /**
+     * Approve a pending certificate request and have the CA issue the certificate
+     *
+     * @param requestId Certificate request ID
+     * @param decision Optional comments
+     * @param userDetails Authenticated user details
+     * @return Certificate request with its new status
+     */
+    @PostMapping("/requests/{requestId}/approve")
+    @PreAuthorize("hasAnyRole('RA_OFFICER', 'RA_ADMIN')")
+    public ResponseEntity<CertificateRequestResponse> approveRequest(
+            @PathVariable String requestId,
+            @Valid @RequestBody(required = false) ApprovalRequest decision,
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        String approver = userDetails.getUsername();
+        String comments = decision == null ? null : decision.comments();
+
+        CertificateRequest certRequest;
+        try {
+            certRequest = certificateRequestService.approveRequest(requestId, approver, comments);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.notFound().build();
+        } catch (IllegalStateException e) {
+            return error(HttpStatus.CONFLICT, e.getMessage());
+        } catch (AccessDeniedException e) {
+            auditLogService.logAction(approver, "REQUEST_APPROVAL", "CERTIFICATE_REQUEST",
+                requestId, "FAILED", e.getMessage());
+            return error(HttpStatus.FORBIDDEN, e.getMessage());
+        }
+        auditLogService.logRequestApproval(requestId, approver, comments);
+
+        certRequest = issue(certRequest, approver);
+        CertificateRequestResponse response = toResponse(certRequest);
+        if (!"ISSUED".equals(certRequest.getStatus())) {
+            response.setSuccess(false);
+            response.setError("The CA did not issue the certificate. The request is pending again.");
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(response);
+        }
+        return ResponseEntity.ok(response);
+    }
+
+    /**
+     * Reject a pending certificate request
+     *
+     * @param requestId Certificate request ID
+     * @param decision Rejection reason
+     * @param userDetails Authenticated user details
+     * @return Certificate request with its new status
+     */
+    @PostMapping("/requests/{requestId}/reject")
+    @PreAuthorize("hasAnyRole('RA_OFFICER', 'RA_ADMIN')")
+    public ResponseEntity<CertificateRequestResponse> rejectRequest(
+            @PathVariable String requestId,
+            @Valid @RequestBody RejectionRequest decision,
+            @AuthenticationPrincipal UserDetails userDetails) {
+
+        String username = userDetails.getUsername();
+        try {
+            CertificateRequest certRequest =
+                certificateRequestService.rejectRequest(requestId, username, decision.reason());
+            auditLogService.logRequestRejection(requestId, username, decision.reason());
+            return ResponseEntity.ok(toResponse(certRequest));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.notFound().build();
+        } catch (IllegalStateException e) {
+            return error(HttpStatus.CONFLICT, e.getMessage());
         }
     }
 
@@ -419,6 +486,35 @@ public class CertificateRequestController {
             logger.error("Error listing certificate requests", e);
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
+    }
+
+    /**
+     * Submit an approved request to the CA. If the CA does not issue the certificate,
+     * the request goes back to PENDING instead of getting stuck in APPROVED.
+     *
+     * @return The request, either ISSUED or PENDING
+     */
+    private CertificateRequest issue(CertificateRequest certRequest, String approvedBy) {
+        String requestId = certRequest.getRequestId();
+        if (caIntegrationService.submitToCA(certRequest)) {
+            return certificateRequestService.getRequest(requestId);
+        }
+        auditLogService.logAction(approvedBy, "CERTIFICATE_ISSUANCE", "CERTIFICATE_REQUEST",
+            requestId, "FAILED", "CA did not issue the certificate");
+        return certificateRequestService.returnToPending(requestId);
+    }
+
+    private static CertificateRequestResponse toResponse(CertificateRequest certRequest) {
+        CertificateRequestResponse response = new CertificateRequestResponse();
+        response.setRequestId(certRequest.getRequestId());
+        response.setStatus(certRequest.getStatus());
+        response.setSubjectDN(certRequest.getSubjectDN());
+        response.setSubmittedAt(certRequest.getSubmittedAt());
+        return response;
+    }
+
+    private static ResponseEntity<CertificateRequestResponse> error(HttpStatus status, String message) {
+        return ResponseEntity.status(status).body(CertificateRequestResponse.error(message));
     }
 
     /**

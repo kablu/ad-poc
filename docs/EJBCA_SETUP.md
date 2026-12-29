@@ -64,6 +64,25 @@ repository root, because the paths to `ejbca/.env` and `ejbca/certs/` are relati
 EJBCA ties each subject DN to one username, so the application enrols with the AD username. Two
 users cannot get certificates with the same subject DN.
 
+## Approve or reject requests
+
+Requests that are not auto-approved wait in `PENDING`. An `RA_OFFICER` or `RA_ADMIN` decides on
+them with their login token:
+
+| Call | Body |
+|---|---|
+| `GET /api/v1/certificates/requests?status=PENDING` | |
+| `POST /api/v1/certificates/requests/{requestId}/approve` | optional `{"comments": "..."}` |
+| `POST /api/v1/certificates/requests/{requestId}/reject` | `{"reason": "..."}` |
+
+Approving issues the certificate right away. Other results:
+
+| Status | Meaning |
+|---|---|
+| 403 | Wrong role, or the approver submitted the request |
+| 409 | The request was already decided |
+| 502 | EJBCA did not issue the certificate; the request is `PENDING` again, so approve it again later |
+
 ## Change host or ports
 
 Set these on the first run; they are saved in `ejbca/.env`. The hostname goes into the server

@@ -3,8 +3,12 @@ package com.company.ra.repository;
 import com.company.ra.entity.CertificateRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
 
@@ -21,6 +25,17 @@ public interface CertificateRequestRepository extends JpaRepository<CertificateR
      * @return Optional CertificateRequest
      */
     Optional<CertificateRequest> findByRequestId(String requestId);
+
+    /**
+     * Find certificate request by request ID and lock it until the transaction ends,
+     * so that two officers cannot decide on the same request at the same time
+     *
+     * @param requestId Request ID
+     * @return Optional CertificateRequest
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from CertificateRequest r where r.requestId = :requestId")
+    Optional<CertificateRequest> findByRequestIdForUpdate(@Param("requestId") String requestId);
 
     /**
      * Find certificate request by certificate serial number

@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -102,28 +103,60 @@ public class CertificateRequestService {
      *
      * @param requestId Request ID
      * @param approvedBy Username of approver
+     * @param comments Optional comments
      * @return Updated certificate request
+     * @throws AccessDeniedException if the approver submitted the request
      */
     @Transactional
-    public CertificateRequest approveRequest(String requestId, String approvedBy) {
-        CertificateRequest certRequest = getRequest(requestId);
+    public CertificateRequest approveRequest(String requestId, String approvedBy, String comments) {
+        CertificateRequest certRequest = getPendingForUpdate(requestId);
 
-        if (certRequest == null) {
-            throw new IllegalArgumentException("Certificate request not found: " + requestId);
-        }
-
-        if (!"PENDING".equals(certRequest.getStatus())) {
-            throw new IllegalStateException("Certificate request is not in PENDING state: " + requestId);
+        // Separation of duties (FR-S6-046, SEC-011). AD usernames are not case sensitive.
+        if (approvedBy.equalsIgnoreCase(certRequest.getUsername())) {
+            throw new AccessDeniedException("You cannot approve your own certificate request");
         }
 
         certRequest.setStatus("APPROVED");
         certRequest.setApprovedAt(Instant.now());
         certRequest.setApprovedBy(approvedBy);
+        certRequest.setComments(comments);
 
         CertificateRequest saved = certificateRequestRepository.save(certRequest);
         logger.info("Certificate request approved: {} by {}", requestId, approvedBy);
 
         return saved;
+    }
+
+    /**
+     * Undo an approval after the CA did not issue the certificate, so that the
+     * request can be approved again
+     *
+     * @param requestId Request ID
+     * @return Updated certificate request
+     */
+    @Transactional
+    public CertificateRequest returnToPending(String requestId) {
+        CertificateRequest certRequest = certificateRequestRepository.findByRequestIdForUpdate(requestId)
+            .orElseThrow(() -> new IllegalArgumentException("Certificate request not found: " + requestId));
+
+        if ("APPROVED".equals(certRequest.getStatus())) {
+            certRequest.setStatus("PENDING");
+            certRequest.setApprovedAt(null);
+            certRequest.setApprovedBy(null);
+            certRequest = certificateRequestRepository.save(certRequest);
+            logger.warn("Certificate request returned to PENDING: {}", requestId);
+        }
+        return certRequest;
+    }
+
+    private CertificateRequest getPendingForUpdate(String requestId) {
+        CertificateRequest certRequest = certificateRequestRepository.findByRequestIdForUpdate(requestId)
+            .orElseThrow(() -> new IllegalArgumentException("Certificate request not found: " + requestId));
+
+        if (!"PENDING".equals(certRequest.getStatus())) {
+            throw new IllegalStateException("Certificate request is already " + certRequest.getStatus());
+        }
+        return certRequest;
     }
 
     /**
@@ -136,15 +169,7 @@ public class CertificateRequestService {
      */
     @Transactional
     public CertificateRequest rejectRequest(String requestId, String rejectedBy, String reason) {
-        CertificateRequest certRequest = getRequest(requestId);
-
-        if (certRequest == null) {
-            throw new IllegalArgumentException("Certificate request not found: " + requestId);
-        }
-
-        if (!"PENDING".equals(certRequest.getStatus())) {
-            throw new IllegalStateException("Certificate request is not in PENDING state: " + requestId);
-        }
+        CertificateRequest certRequest = getPendingForUpdate(requestId);
 
         certRequest.setStatus("REJECTED");
         certRequest.setRejectionReason(reason);
