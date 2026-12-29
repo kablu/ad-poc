@@ -1,0 +1,43 @@
+# EJBCA Community + MariaDB - local lab only, not for production.
+# Usage: cp .env.example .env, set the passwords, then: docker compose up -d
+name: ejbca-lab
+
+services:
+  ejbca-database:
+    image: mariadb:10.11
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?copy .env.example to .env first}
+      MARIADB_DATABASE: ejbca
+      MARIADB_USER: ejbca
+      MARIADB_PASSWORD: ${DB_PASSWORD:?copy .env.example to .env first}
+    volumes:
+      - ejbca-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  ejbca:
+    image: keyfactor/ejbca-ce:${EJBCA_TAG:-9.6.3}
+    container_name: ejbca
+    hostname: localhost
+    restart: unless-stopped
+    depends_on:
+      ejbca-database:
+        condition: service_healthy
+    environment:
+      DATABASE_JDBC_URL: jdbc:mariadb://ejbca-database:3306/ejbca?characterEncoding=UTF-8
+      DATABASE_USER: ejbca
+      DATABASE_PASSWORD: ${DB_PASSWORD}
+      # "true" = Admin UI needs a client certificate. "simple" leaves it open to anyone.
+      TLS_SETUP_ENABLED: "true"
+      LOG_LEVEL_APP: INFO
+    # Localhost only. 8080/8443 are left free for the Spring Boot apps in this repo.
+    ports:
+      - "127.0.0.1:9080:8080"
+      - "127.0.0.1:9443:8443"
+
+volumes:
+  ejbca-db:
