@@ -10,10 +10,9 @@ services:
 
     environment:
       # Domain Configuration
-      # DOMAIN = NetBIOS name (short name, max 15 chars, uppercase)
-      # REALM is auto-generated from domainname (sambaad.local -> SAMBAAD.LOCAL)
-      # DOMAIN must be different from first part of REALM
-      DOMAIN: CORP
+      # DOMAIN = full AD domain (realm). The image takes the NetBIOS name from
+      # its first part, here SAMBAAD.
+      DOMAIN: SAMBAAD.LOCAL
       DOMAINPASS: CompanyAdmin@123
       DNSFORWARDER: 8.8.8.8
       HOSTIP: 172.20.0.10
