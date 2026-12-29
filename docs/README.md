@@ -8,6 +8,8 @@ This directory contains the functional specification documents for the Registrat
 
 ## 📄 Available Documents
 
+- **[EJBCA_SETUP.md](EJBCA_SETUP.md)**: set up the EJBCA CA and connect the RA web application
+
 ### 1. **END_ENTITY_REGISTRATION_SPEC_v2.0.md** (37KB)
 **Comprehensive Functional Specification Document**
 

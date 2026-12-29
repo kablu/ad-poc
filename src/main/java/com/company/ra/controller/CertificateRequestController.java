@@ -171,7 +171,10 @@ public class CertificateRequestController {
                     certRequest.getRequestId(), "SYSTEM_AUTO_APPROVAL");
 
                 // Submit to CA
-                caIntegrationService.submitToCA(certRequest);
+                if (caIntegrationService.submitToCA(certRequest)) {
+                    // Reload so that the response shows ISSUED
+                    certRequest = certificateRequestService.getRequest(certRequest.getRequestId());
+                }
 
                 auditLogService.logRequestApproval(certRequest.getRequestId(),
                     "SYSTEM_AUTO_APPROVAL", "Auto-approved");

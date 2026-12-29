@@ -1,0 +1,57 @@
+# EJBCA Community Edition (CA + RA) for the RA web application.
+# Do not start this file by hand the first time: run ./ejbca/setup.sh, which
+# creates ejbca/.env, starts these services and configures the CAs and the RA.
+name: ejbca
+
+services:
+  ejbca-db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_bin"]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${EJBCA_DB_ROOT_PASSWORD:?run ./ejbca/setup.sh}
+      MARIADB_DATABASE: ejbca
+      MARIADB_USER: ejbca
+      MARIADB_PASSWORD: ${EJBCA_DB_PASSWORD:?run ./ejbca/setup.sh}
+    volumes:
+      - ejbca-db-data:/var/lib/mysql
+    networks: [ejbca]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  ejbca:
+    image: ${EJBCA_IMAGE:-keyfactor/ejbca-ce:9.6.3}
+    # The hostname ends up in the server's TLS certificate.
+    hostname: ${EJBCA_HOSTNAME:-localhost}
+    restart: unless-stopped
+    depends_on:
+      ejbca-db:
+        condition: service_healthy
+    environment:
+      DATABASE_JDBC_URL: jdbc:mariadb://ejbca-db:3306/ejbca?characterEncoding=UTF-8
+      DATABASE_USER: ejbca
+      DATABASE_PASSWORD: ${EJBCA_DB_PASSWORD:?run ./ejbca/setup.sh}
+      # "true" = admin access only with a client certificate
+      TLS_SETUP_ENABLED: "true"
+    ports:
+      # 8080 on the host is already used by the RA web app and phpLDAPadmin
+      - "${EJBCA_BIND_ADDRESS:-127.0.0.1}:${EJBCA_HTTP_PORT:-8081}:8080"
+      - "${EJBCA_BIND_ADDRESS:-127.0.0.1}:${EJBCA_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - ejbca-persistent:/mnt/persistent
+    networks: [ejbca]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/ejbca/publicweb/healthcheck/ejbcahealth | grep -q ALLOK"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+volumes:
+  ejbca-db-data:
+  ejbca-persistent:
+
+networks:
+  ejbca:
