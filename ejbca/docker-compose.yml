@@ -39,5 +39,42 @@ services:
       - "127.0.0.1:9080:8080"
       - "127.0.0.1:9443:8443"
 
+  # Only for the Spring Boot RA; started by start-local.sh (profile "ra").
+  ra-database:
+    image: postgres:16-alpine
+    profiles: [ra]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ra_db
+      POSTGRES_USER: ra_user
+      POSTGRES_PASSWORD: ${RA_DB_PASSWORD:-}
+    volumes:
+      - ra-db:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  # Active Directory for the lab. Unencrypted LDAP, reachable from this computer only.
+  samba-ad:
+    image: nowsci/samba-domain:latest
+    profiles: [ra]
+    container_name: ra-lab-ad
+    hostname: dc1
+    domainname: corp.local
+    privileged: true
+    restart: unless-stopped
+    environment:
+      DOMAIN: CORP.LOCAL
+      DOMAINPASS: ${AD_ADMIN_PASSWORD:-}
+      INSECURELDAP: "true"
+      NOCOMPLEXITY: "true"
+    volumes:
+      - ad-data:/var/lib/samba
+      - ad-config:/etc/samba/external
+    ports:
+      - "127.0.0.1:389:389"
+
 volumes:
   ejbca-db:
+  ra-db:
+  ad-data:
+  ad-config:

@@ -11,7 +11,9 @@ MGMT_CA=ManagementCA
 ROOT_CA="Corp Root CA"
 ISSUING_CA="Corp Issuing CA"
 EE_PROFILE="TLS-Server-EE"
-HERE="$(cd "$(dirname "$0")" && pwd)"
+# Git Bash on Windows: do not rewrite container paths, and use C:/... for local ones.
+export MSYS_NO_PATHCONV=1
+HERE="$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })"
 OUT="$HERE/credentials"
 
 # The EJBCA CLI can report an error in its output, so callers check the result.

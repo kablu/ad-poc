@@ -15,6 +15,34 @@ Ports 9080/9443 isliye hain ki is repo ke Spring Boot apps 8080 aur 8443 use kar
 **Chahiye:** Docker Compose, `bash` aur `openssl`. Windows par Git Bash ya WSL use karein.
 Saari commands `ejbca/` folder se chalayein.
 
+## Sabse aasaan tareeka: poora RA ek saath
+
+**Chahiye:** Docker Desktop (chalu), Java 17 ya naya, aur Windows par Git Bash. Ports 389, 5432, 8080, 9080 aur 9443
+khaali hone chahiye. `ejbca/` folder mein:
+
+```bash
+./start-local.sh
+```
+
+Ye EJBCA, PostgreSQL aur Samba AD chalata hai, aur CA, test users aur random passwords banata hai. Phir RA app
+chalayein, ye window khuli rahne dein:
+
+```bash
+./run-ra.sh
+```
+
+Doosri window mein poora flow test karein (alice maangti hai, officer1 approve karta hai, certificate banta hai):
+
+```bash
+./test-ra.sh
+```
+
+Aakhir mein `SUCCESS` aana chahiye. AD users `alice`, `officer1`, `officer2`, `auditor1` ke passwords
+`credentials/ad-<user>.password` mein hain.
+
+EJBCA ki screens dekhne ke liye Step 2 karein; SuperAdmin ka password `credentials/superadmin.password` mein hai.
+Apne haath se seekhna ho to neeche Step 1 se shuru karein (`start-local.sh` chala chuke hain to Step 1 aur 3 ho chuke hain).
+
 ## 1. EJBCA chalayein
 
 ```bash
@@ -149,6 +177,8 @@ Isse `RA-User-Auth` profiles (`profiles/` se), `RA Application` role, aur `crede
 `management-ca.pem` bante hain. **`ra-app.p12` sambhal kar rakhein:** jiske paas ye hai wo EJBCA se seedha
 certificate banwa sakta hai, bina approval ke.
 
+`start-local.sh` ye sab khud karta hai. Apna AD ya database use karna ho to aage padhein.
+
 App ko PostgreSQL aur Active Directory (ya Samba AD) chahiye. AD mein groups `PKI-RA-Officers`, `PKI-RA-Operators`,
 `PKI-RA-Admins`, `PKI-Auditors` ke naam se hone chahiye. Repo ke main folder se, apni values ke saath:
 
@@ -191,16 +221,17 @@ Login ke alawa har call mein `Authorization: Bearer <token>` header lagta hai.
 Data rakhkar band karein:
 
 ```bash
-docker compose down
+docker compose --profile ra down
 ```
 
-`docker compose down -v` **sab kuch mita deta hai**, CA keys bhi. Uske baad `credentials/` folder bhi hatayein,
+`docker compose --profile ra down -v` **sab kuch mita deta hai**, CA keys bhi. Uske baad `credentials/` folder bhi hatayein,
 warna script purane certificates ko sahi maan legi.
 
 ## Dikkat aaye to
 
 | Problem | Hal |
 |---|---|
+| `port is already allocated` | Us port par chal raha doosra program (jaise apna PostgreSQL) band karein |
 | `copy .env.example to .env first` | Step 1 ki `cp` command chalayein |
 | `EJBCA is still starting` | 1 minute rukkar script dobara chalayein |
 | RA app: `ra-app.p12` nahi mili | Pehle `./setup-lab.sh ra-app`, app ko repo ke main folder se chalayein |
