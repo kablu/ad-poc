@@ -1,6 +1,7 @@
 package com.ad.poc.repository;
 
 import com.ad.poc.model.AdUser;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.ldap.core.AttributesMapper;
 import org.springframework.ldap.core.DirContextAdapter;
 import org.springframework.ldap.core.DirContextOperations;
@@ -12,6 +13,7 @@ import org.springframework.ldap.filter.OrFilter;
 import org.springframework.ldap.query.LdapQuery;
 import org.springframework.ldap.query.LdapQueryBuilder;
 import org.springframework.ldap.support.LdapNameBuilder;
+import org.springframework.ldap.support.LdapUtils;
 import org.springframework.stereotype.Repository;
 
 import javax.naming.Name;
@@ -21,6 +23,7 @@ import javax.naming.directory.BasicAttribute;
 import javax.naming.directory.BasicAttributes;
 import javax.naming.directory.DirContext;
 import javax.naming.directory.ModificationItem;
+import javax.naming.ldap.LdapName;
 import java.util.List;
 
 @Repository
@@ -35,9 +38,11 @@ public class AdUserLdapRepository {
     };
 
     private final LdapTemplate ldapTemplate;
+    private final LdapName ldapBase;
 
-    public AdUserLdapRepository(LdapTemplate ldapTemplate) {
+    public AdUserLdapRepository(LdapTemplate ldapTemplate, @Value("${spring.ldap.base}") String ldapBase) {
         this.ldapTemplate = ldapTemplate;
+        this.ldapBase = LdapUtils.newLdapName(ldapBase);
     }
 
     /**
@@ -50,7 +55,7 @@ public class AdUserLdapRepository {
                 .where("objectClass").is("user")
                 .and("objectCategory").is("person");
 
-        return ldapTemplate.search(query, new AdUserAttributesMapper());
+        return ldapTemplate.search(query, new AdUserAttributesMapper(ldapBase));
     }
 
     /**
@@ -63,7 +68,7 @@ public class AdUserLdapRepository {
                 .where("objectClass").is("user")
                 .and("sAMAccountName").is(samAccountName);
 
-        List<AdUser> results = ldapTemplate.search(query, new AdUserAttributesMapper());
+        List<AdUser> results = ldapTemplate.search(query, new AdUserAttributesMapper(ldapBase));
         return results.isEmpty() ? null : results.get(0);
     }
 
@@ -77,7 +82,7 @@ public class AdUserLdapRepository {
                 .where("objectClass").is("user")
                 .and("department").is(department);
 
-        return ldapTemplate.search(query, new AdUserAttributesMapper());
+        return ldapTemplate.search(query, new AdUserAttributesMapper(ldapBase));
     }
 
     /**
@@ -99,7 +104,7 @@ public class AdUserLdapRepository {
         return ldapTemplate.search(
                 USER_SEARCH_BASE,
                 andFilter.encode(),
-                new AdUserAttributesMapper()
+                new AdUserAttributesMapper(ldapBase)
         );
     }
 
@@ -113,7 +118,7 @@ public class AdUserLdapRepository {
                 .where("objectClass").is("user")
                 .and("mail").is(email);
 
-        List<AdUser> results = ldapTemplate.search(query, new AdUserAttributesMapper());
+        List<AdUser> results = ldapTemplate.search(query, new AdUserAttributesMapper(ldapBase));
         return results.isEmpty() ? null : results.get(0);
     }
 
@@ -213,6 +218,12 @@ public class AdUserLdapRepository {
      */
     private static class AdUserAttributesMapper implements AttributesMapper<AdUser> {
 
+        private final LdapName ldapBase;
+
+        AdUserAttributesMapper(LdapName ldapBase) {
+            this.ldapBase = ldapBase;
+        }
+
         @Override
         public AdUser mapFromAttributes(Attributes attrs) throws NamingException {
             AdUser user = new AdUser();
@@ -227,6 +238,10 @@ public class AdUserLdapRepository {
             user.setPhoneNumber(getStringAttribute(attrs, "telephoneNumber"));
             user.setCompany(getStringAttribute(attrs, "company"));
             user.setDistinguishedName(getStringAttribute(attrs, "distinguishedName"));
+            if (user.getDistinguishedName() != null) {
+                // LdapTemplate adds the base itself, so it needs the DN relative to the base
+                user.setDn(LdapUtils.removeFirst(LdapUtils.newLdapName(user.getDistinguishedName()), ldapBase));
+            }
             user.setUserPrincipalName(getStringAttribute(attrs, "userPrincipalName"));
             user.setUserAccountControl(getStringAttribute(attrs, "userAccountControl"));
 

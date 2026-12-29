@@ -12,8 +12,10 @@ import org.springframework.ldap.core.DirContextAdapter;
 import org.springframework.ldap.core.DirContextOperations;
 import org.springframework.ldap.core.LdapTemplate;
 import org.springframework.ldap.query.LdapQuery;
+import org.springframework.ldap.support.LdapUtils;
 
 import javax.naming.Name;
+import javax.naming.directory.BasicAttributes;
 import java.util.Collections;
 import java.util.List;
 
@@ -24,6 +26,8 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class AdUserLdapRepositoryTest {
 
+    private static final Name USER_DN = LdapUtils.newLdapName("CN=John Doe,OU=Users");
+
     @Mock
     private LdapTemplate ldapTemplate;
 
@@ -33,9 +37,10 @@ class AdUserLdapRepositoryTest {
 
     @BeforeEach
     void setUp() {
-        repository = new AdUserLdapRepository(ldapTemplate);
+        repository = new AdUserLdapRepository(ldapTemplate, "DC=company,DC=com");
 
         sampleUser = new AdUser();
+        sampleUser.setDn(USER_DN);
         sampleUser.setSamAccountName("jdoe");
         sampleUser.setCommonName("John Doe");
         sampleUser.setDisplayName("John Doe");
@@ -141,13 +146,25 @@ class AdUserLdapRepositoryTest {
     }
 
     @Test
+    void foundUser_shouldHaveDnRelativeToBase() throws Exception {
+        repository.findBySamAccountName("jdoe");
+
+        ArgumentCaptor<AttributesMapper<AdUser>> mapper = ArgumentCaptor.captor();
+        verify(ldapTemplate).search(any(LdapQuery.class), mapper.capture());
+        BasicAttributes attributes = new BasicAttributes(
+                "distinguishedName", "CN=John Doe,OU=Users,DC=company,DC=com", true);
+
+        assertEquals(USER_DN, mapper.getValue().mapFromAttributes(attributes).getDn());
+    }
+
+    @Test
     void update_shouldLookupAndModifyAttributes() {
         // findBySamAccountName returns the existing user with a DN
         when(ldapTemplate.search(any(LdapQuery.class), any(AttributesMapper.class)))
                 .thenReturn(List.of(sampleUser));
 
         DirContextOperations mockContext = mock(DirContextOperations.class);
-        when(ldapTemplate.lookupContext(any(Name.class))).thenReturn(mockContext);
+        when(ldapTemplate.lookupContext(USER_DN)).thenReturn(mockContext);
         doNothing().when(ldapTemplate).modifyAttributes(any(DirContextOperations.class));
 
         AdUser updatedUser = new AdUser();
@@ -158,7 +175,7 @@ class AdUserLdapRepositoryTest {
 
         repository.update("jdoe", updatedUser);
 
-        verify(ldapTemplate).lookupContext(any(Name.class));
+        verify(ldapTemplate).lookupContext(USER_DN);
         verify(mockContext).setAttributeValue("displayName", "John Updated");
         verify(mockContext).setAttributeValue("mail", "jdoe-new@company.com");
         verify(ldapTemplate).modifyAttributes(mockContext);
@@ -181,11 +198,11 @@ class AdUserLdapRepositoryTest {
         when(ldapTemplate.search(any(LdapQuery.class), any(AttributesMapper.class)))
                 .thenReturn(List.of(sampleUser));
 
-        doNothing().when(ldapTemplate).unbind(any(Name.class));
+        doNothing().when(ldapTemplate).unbind(USER_DN);
 
         repository.delete("jdoe");
 
-        verify(ldapTemplate).unbind(any(Name.class));
+        verify(ldapTemplate).unbind(USER_DN);
     }
 
     @Test
